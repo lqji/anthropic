@@ -142,3 +142,17 @@ def test_read_only_token_cannot_add_stock():
     result = add_inventory("Ibuprofen", 10, token=token_for("user-a", ["pharmacy:read"]))
     assert result == UNAUTHORIZED
     assert pharmacy_server.INVENTORY["Ibuprofen"] == 40
+
+
+def test_authorization_header_wins_over_token_argument(monkeypatch):
+    # Over HTTP the real token is in the header. A token passed as an argument
+    # (for example by an LLM) must not be able to replace it.
+    header_token = token_for("user-b", ["records:read"])
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_headers",
+        lambda: {"authorization": f"Bearer {header_token}"},
+    )
+    records = get_my_medical_records(token=token_for("user-a", ["records:read"]))
+    diagnoses = [record["diagnosis"] for record in records]
+    assert "Hypertension" in diagnoses  # user-b, from the header
+    assert "Flu" not in diagnoses  # not user-a, from the argument

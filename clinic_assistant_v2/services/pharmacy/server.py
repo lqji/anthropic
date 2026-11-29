@@ -24,15 +24,14 @@ INVENTORY: dict[str, int] = {
 
 
 def _get_auth_header(token: str | None = None) -> str | None:
-    if token:
-        return token
+    """Return the caller's token. The Authorization header always wins."""
     try:
         from fastmcp.server.dependencies import get_http_headers
 
-        headers = get_http_headers()
-        return headers.get("authorization")
+        header = get_http_headers().get("authorization")
     except Exception:
-        return None
+        header = None
+    return header or token
 
 
 @mcp.tool()
