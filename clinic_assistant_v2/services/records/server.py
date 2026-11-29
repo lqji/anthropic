@@ -49,6 +49,8 @@ def get_my_medical_records(token: str | None = None) -> list[dict[str, Any]] | d
     """Retrieve all medical records belonging to the authenticated patient.
 
     Identity is derived strictly from the verified JWT sub claim.
+    Requires the records:read scope. The token is normally read from the
+    Authorization header; the token argument is only for in-process calls.
     """
     auth_header = _get_auth_header(token)
     claims = verify_token(auth_header, required_scope="records:read")
@@ -65,6 +67,8 @@ def get_my_last_medical_record(token: str | None = None) -> dict[str, Any]:
     """Retrieve the most recent medical record for the authenticated patient.
 
     Identity is derived strictly from the verified JWT sub claim.
+    Requires the records:read scope. The token is normally read from the
+    Authorization header; the token argument is only for in-process calls.
     """
     auth_header = _get_auth_header(token)
     claims = verify_token(auth_header, required_scope="records:read")
@@ -75,7 +79,7 @@ def get_my_last_medical_record(token: str | None = None) -> dict[str, Any]:
     records = SEED_RECORDS.get(sub, [])
     if not records:
         return {"message": "No medical records found"}
-    return records[-1]
+    return max(records, key=lambda record: record["date"])
 
 
 if __name__ == "__main__":
