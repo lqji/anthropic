@@ -1,0 +1,8 @@
+# Used instead of clinic_assistant_v2/.dockerignore when building
+# services/appointments/Dockerfile. Paths are relative to the build context
+# (clinic_assistant_v2/). Send only what the image copies.
+*
+!shared/
+!services/appointments/
+**/__pycache__
+**/*.pyc
