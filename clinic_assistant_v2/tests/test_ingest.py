@@ -103,6 +103,26 @@ def test_storing_fewer_chunks_removes_only_that_files_old_chunks(
     assert texts == ["doctors text", "new rule"]
 
 
+def test_failed_upsert_keeps_the_old_chunks(
+    monkeypatch: pytest.MonkeyPatch, fake_embedder: Embedder
+) -> None:
+    client = QdrantClient(":memory:")
+    ensure_collection(client)
+    old_chunks = ["old rule one", "old rule two"]
+    store_chunks(client, old_chunks, fake_embedder(old_chunks), "policies.pdf")
+
+    def failing_upsert(**kwargs: object) -> None:
+        raise ConnectionError("Qdrant went away")
+
+    monkeypatch.setattr(client, "upsert", failing_upsert)
+
+    with pytest.raises(ConnectionError):
+        store_chunks(client, ["new rule"], fake_embedder(["new rule"]), "policies.pdf")
+
+    texts = sorted(point.payload["text"] for point in stored_points(client))
+    assert texts == old_chunks
+
+
 def test_pdf_without_text_is_an_error(tmp_path: Path, fake_embedder: Embedder) -> None:
     writer = PdfWriter()
     writer.add_blank_page(width=595, height=842)

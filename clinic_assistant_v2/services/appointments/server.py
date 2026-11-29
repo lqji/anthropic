@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import copy
 import os
+import threading
 import uuid
+from datetime import datetime
 from typing import Any
 
 from fastmcp import FastMCP
@@ -22,6 +24,8 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8001
 READ_SCOPE = "appointments:read"
 WRITE_SCOPE = "appointments:write"
+DATE_FORMAT = "%Y-%m-%d"
+TIME_FORMAT = "%H:%M"
 
 SEED_APPOINTMENTS: dict[str, list[dict[str, str]]] = {
     "user-a": [
@@ -48,14 +52,36 @@ SEED_APPOINTMENTS: dict[str, list[dict[str, str]]] = {
 
 # Appointments per patient, keyed by the JWT `sub` claim.
 appointments: dict[str, list[dict[str, str]]] = {}
+# FastMCP runs these tools in a thread pool, so every read and write of
+# `appointments` holds this lock. It makes "is the slot free?" and "book it" one step.
+appointments_lock = threading.Lock()
 
 mcp = FastMCP(SERVER_NAME)
 
 
 def reset_appointments() -> None:
     """Replace the in-memory appointments with a fresh copy of the seed data."""
-    appointments.clear()
-    appointments.update(copy.deepcopy(SEED_APPOINTMENTS))
+    with appointments_lock:
+        appointments.clear()
+        appointments.update(copy.deepcopy(SEED_APPOINTMENTS))
+
+
+def slot_is_taken(doctor: str, date: str, time: str) -> bool:
+    """Return True if any patient has a confirmed appointment in this slot.
+
+    The caller must hold appointments_lock. Doctor names are compared without
+    regard to upper or lower case; cancelled appointments do not block a slot.
+    """
+    for patient_appointments in appointments.values():
+        for appointment in patient_appointments:
+            if (
+                appointment["status"] == "confirmed"
+                and appointment["doctor"].casefold() == doctor.casefold()
+                and appointment["date"] == date
+                and appointment["time"] == time
+            ):
+                return True
+    return False
 
 
 def request_authorization() -> str | None:
@@ -88,6 +114,9 @@ def book_appointment(
 ) -> dict[str, Any]:
     """Book an appointment for the signed-in patient.
 
+    A doctor can have only one confirmed appointment per date and time, across
+    all patients; a second booking of the same slot is refused.
+
     Args:
         doctor: Doctor's name, for example "Dr. Sarah Smith".
         date: Appointment date as YYYY-MM-DD.
@@ -98,15 +127,29 @@ def book_appointment(
     if "error" in claims:
         return {"error": "unauthorized"}
 
+    # Parsing checks the format and rewrites "2026-12-5" / "9:30" as "2026-12-05" /
+    # "09:30", so the same slot is always stored and compared in one spelling.
+    try:
+        slot_date = datetime.strptime(date, DATE_FORMAT).strftime(DATE_FORMAT)
+    except ValueError:
+        return {"error": "date must be YYYY-MM-DD"}
+    try:
+        slot_time = datetime.strptime(time, TIME_FORMAT).strftime(TIME_FORMAT)
+    except ValueError:
+        return {"error": "time must be HH:MM (24-hour clock)"}
+
     appointment = {
         "id": f"apt-{uuid.uuid4().hex[:8]}",
-        "doctor": doctor,
-        "date": date,
-        "time": time,
+        "doctor": doctor.strip(),
+        "date": slot_date,
+        "time": slot_time,
         "notes": notes,
         "status": "confirmed",
     }
-    appointments.setdefault(claims["sub"], []).append(appointment)
+    with appointments_lock:
+        if slot_is_taken(appointment["doctor"], slot_date, slot_time):
+            return {"error": "slot already booked"}
+        appointments.setdefault(claims["sub"], []).append(appointment)
     return {"status": "success", "appointment": dict(appointment)}
 
 
@@ -119,7 +162,8 @@ def list_my_appointments(
     if "error" in claims:
         return {"error": "unauthorized"}
 
-    return [dict(appointment) for appointment in appointments.get(claims["sub"], [])]
+    with appointments_lock:
+        return [dict(appointment) for appointment in appointments.get(claims["sub"], [])]
 
 
 @mcp.tool()
@@ -136,10 +180,13 @@ def cancel_appointment(
     if "error" in claims:
         return {"error": "unauthorized"}
 
-    for appointment in appointments.get(claims["sub"], []):
-        if appointment["id"] == appointment_id:
-            appointment["status"] = "cancelled"
-            return {"status": "success", "message": f"Appointment {appointment_id} cancelled"}
+    with appointments_lock:
+        for appointment in appointments.get(claims["sub"], []):
+            if appointment["id"] == appointment_id:
+                if appointment["status"] == "cancelled":
+                    return {"error": "appointment already cancelled"}
+                appointment["status"] = "cancelled"
+                return {"status": "success", "message": f"Appointment {appointment_id} cancelled"}
 
     # Same answer for an unknown ID and another patient's ID, so IDs cannot be probed.
     return {"error": "appointment not found"}

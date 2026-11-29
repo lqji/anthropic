@@ -6,8 +6,9 @@ upsert them into the Qdrant collection `clinic_docs` with payload
 {"source": "<file>.pdf", "text": "<chunk>"}.
 
 Running it again does not add duplicates: each point ID is derived from the file
-name and chunk number, and a file's old points are removed before its new ones
-are stored. Run from clinic_assistant_v2/ while Qdrant is up:
+name and chunk number, so the new points overwrite the old ones, and any points
+left over from a longer, older version of the file are removed afterwards. Run
+from clinic_assistant_v2/ while Qdrant is up:
 
     OPENAI_API_KEY=... uv run python ingestion/ingest.py
 """
@@ -95,17 +96,11 @@ def store_chunks(
 ) -> None:
     """Replace the stored points of one file with these chunks and vectors.
 
-    Old points of the file are deleted first, so chunks left over from a longer,
-    older version of the PDF cannot be returned by a search.
+    The new points are upserted first; the same file name and chunk number give
+    the same ID, so they overwrite the old points. Only then are the file's other
+    points deleted: chunks left over from a longer, older version of the PDF. If
+    the upsert fails, nothing has been deleted and the old chunks stay searchable.
     """
-    client.delete(
-        collection_name=COLLECTION_NAME,
-        points_selector=models.FilterSelector(
-            filter=models.Filter(
-                must=[models.FieldCondition(key="source", match=models.MatchValue(value=source))]
-            )
-        ),
-    )
     points = []
     for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
         points.append(
@@ -116,6 +111,17 @@ def store_chunks(
             )
         )
     client.upsert(collection_name=COLLECTION_NAME, points=points)
+
+    new_ids = [point.id for point in points]
+    client.delete(
+        collection_name=COLLECTION_NAME,
+        points_selector=models.FilterSelector(
+            filter=models.Filter(
+                must=[models.FieldCondition(key="source", match=models.MatchValue(value=source))],
+                must_not=[models.HasIdCondition(has_id=new_ids)],
+            )
+        ),
+    )
 
 
 def ingest_pdfs(pdf_folder: Path, client: QdrantClient, embed: Embedder) -> None:

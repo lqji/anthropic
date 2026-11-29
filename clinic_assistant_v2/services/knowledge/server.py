@@ -28,6 +28,7 @@ DOCS_SCOPE = "docs:read"
 COLLECTION_NAME = "clinic_docs"
 EMBEDDING_MODEL = "text-embedding-3-small"
 DEFAULT_QDRANT_URL = "http://qdrant:6333"
+MAX_TOP_K = 20
 OPENAI_TIMEOUT_SECONDS = 10.0
 OPENAI_MAX_RETRIES = 1
 QDRANT_TIMEOUT_SECONDS = 5
@@ -96,7 +97,7 @@ def search_clinic_docs(
 
     Args:
         query: The patient's question, for example "Which doctor sees skin problems?".
-        top_k: How many matching chunks to return (at least 1).
+        top_k: How many matching chunks to return (at least 1; capped at 20).
     """
     claims = authorize(token, DOCS_SCOPE)
     if "error" in claims:
@@ -107,7 +108,7 @@ def search_clinic_docs(
     try:
         query_vector = embed_query(query)
         response = get_qdrant_client().query_points(
-            collection_name=COLLECTION_NAME, query=query_vector, limit=top_k
+            collection_name=COLLECTION_NAME, query=query_vector, limit=min(top_k, MAX_TOP_K)
         )
     except Exception:
         # OpenAI or Qdrant is down, misconfigured or slow: log it, never invent an answer.

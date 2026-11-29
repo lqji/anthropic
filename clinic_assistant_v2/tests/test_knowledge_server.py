@@ -1,5 +1,7 @@
 """Tests for the knowledge retrieval FastMCP server, offline (see conftest.py)."""
 
+from types import SimpleNamespace
+
 import pytest
 from fastmcp import Client
 from fastmcp.utilities.tests import asgi_client
@@ -67,6 +69,26 @@ def test_top_k_below_one_is_an_error() -> None:
     assert search_clinic_docs("parking", top_k=0, token=docs_token()) == {
         "error": "top_k must be at least 1"
     }
+
+
+def test_top_k_above_the_maximum_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    class RecordingQdrantClient:
+        """Stands in for Qdrant and remembers the limit it was asked for."""
+
+        def __init__(self) -> None:
+            self.limits: list[int] = []
+
+        def query_points(
+            self, collection_name: str, query: list[float], limit: int
+        ) -> SimpleNamespace:
+            self.limits.append(limit)
+            return SimpleNamespace(points=[])
+
+    client = RecordingQdrantClient()
+    monkeypatch.setattr(knowledge_server, "get_qdrant_client", lambda: client)
+
+    assert search_clinic_docs("parking", top_k=1000, token=docs_token()) == []
+    assert client.limits == [knowledge_server.MAX_TOP_K]
 
 
 def test_embedding_failure_returns_error_not_made_up_documents(
