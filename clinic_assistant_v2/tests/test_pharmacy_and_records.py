@@ -82,7 +82,10 @@ def test_records_reject_missing_token():
 def test_records_reject_forged_token():
     # Signed with a different secret, so the signature check must fail.
     forged = create_token(
-        sub="user-a", email="a@clinic.com", scopes=["records:read"], secret="this-is-a-wrong-secret-used-only-for-forged-tokens"
+        sub="user-a",
+        email="a@clinic.com",
+        scopes=["records:read"],
+        secret="this-is-a-wrong-secret-used-only-for-forged-tokens",
     )
     assert get_my_medical_records(token=forged) == UNAUTHORIZED
 

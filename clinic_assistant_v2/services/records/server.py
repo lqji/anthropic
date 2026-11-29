@@ -79,7 +79,7 @@ def get_my_last_medical_record(token: str | None = None) -> dict[str, Any]:
     records = SEED_RECORDS.get(sub, [])
     if not records:
         return {"message": "No medical records found"}
-    return max(records, key=lambda record: record["date"])
+    return max(records, key=lambda record: record.get("date", ""))
 
 
 if __name__ == "__main__":
