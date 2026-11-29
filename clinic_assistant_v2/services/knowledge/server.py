@@ -1,136 +1,135 @@
-"""Clinic Knowledge Retrieval FastMCP Server (Port 8004).
+"""Clinic knowledge retrieval FastMCP server (port 8004).
 
-Performs semantic and lexical search over clinic documentation stored in Qdrant.
+Embeds a question with OpenAI and returns the closest clinic document chunks
+from the Qdrant collection that ingestion/ingest.py fills.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastmcp import FastMCP
+from fastmcp.dependencies import Depends
+from fastmcp.server.dependencies import get_http_headers
 
 from shared.auth import verify_token
 
+if TYPE_CHECKING:
+    from openai import OpenAI
+    from qdrant_client import QdrantClient
+
+SERVER_NAME = "Knowledge Retrieval MCP"
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 8004
+DOCS_SCOPE = "docs:read"
+COLLECTION_NAME = "clinic_docs"
+EMBEDDING_MODEL = "text-embedding-3-small"
+DEFAULT_QDRANT_URL = "http://qdrant:6333"
+OPENAI_TIMEOUT_SECONDS = 10.0
+OPENAI_MAX_RETRIES = 1
+QDRANT_TIMEOUT_SECONDS = 5
+
 logger = logging.getLogger(__name__)
 
-mcp = FastMCP("Knowledge Retrieval MCP")
-
-# In-memory document fallback for tests or when Qdrant is not yet seeded
-SAMPLE_DOCS: list[dict[str, str]] = [
-    {
-        "source": "doctors.pdf",
-        "text": (
-            "Dr. Sarah Smith specializes in Dermatology and skin conditions. "
-            "Clinic hours: Mon and Wed 9am-1pm."
-        ),
-    },
-    {
-        "source": "doctors.pdf",
-        "text": (
-            "Dr. John Doe specializes in Cardiology and heart health. "
-            "Clinic hours: Tue and Thu 2pm-6pm."
-        ),
-    },
-    {
-        "source": "facilities.pdf",
-        "text": (
-            "Our clinic offers on-site Pharmacy, Radiology, and emergency triage. "
-            "Pharmacy open 8am-8pm daily."
-        ),
-    },
-    {
-        "source": "policies.pdf",
-        "text": (
-            "Appointments may be cancelled up to 24 hours in advance with full refund. "
-            "Same-day cancellations require staff approval."
-        ),
-    },
-]
+mcp = FastMCP(SERVER_NAME)
 
 
-def _get_auth_header(token: str | None = None) -> str | None:
-    if token:
-        return token
-    try:
-        from fastmcp.server.dependencies import get_http_headers
+def request_authorization() -> str | None:
+    """Return the Authorization header of the current MCP HTTP request, or None.
 
-        headers = get_http_headers()
-        return headers.get("authorization")
-    except Exception:
-        return None
+    FastMCP drops the Authorization header by default, so it is asked for by name.
+    """
+    return get_http_headers(include={"authorization"}).get("authorization")
+
+
+def authorize(token: object, scope: str) -> dict[str, Any]:
+    """Return the verified JWT claims, or {"error": "unauthorized"}.
+
+    A direct Python call that leaves `token` out receives FastMCP's Depends
+    placeholder instead of a string, so anything that is not a string counts
+    as a missing token.
+    """
+    if not isinstance(token, str):
+        return {"error": "unauthorized"}
+    return verify_token(token, required_scope=scope)
+
+
+# openai and qdrant_client are imported inside the two client functions below:
+# the gateway imports this module for its in-process fallback, and the gateway
+# image does not install those packages.
+
+
+@functools.cache
+def get_openai_client() -> OpenAI:
+    """Create the OpenAI client once; it reads OPENAI_API_KEY from the environment."""
+    from openai import OpenAI
+
+    return OpenAI(timeout=OPENAI_TIMEOUT_SECONDS, max_retries=OPENAI_MAX_RETRIES)
+
+
+@functools.cache
+def get_qdrant_client() -> QdrantClient:
+    """Create the Qdrant client once, for QDRANT_URL (the compose service by default)."""
+    from qdrant_client import QdrantClient
+
+    return QdrantClient(
+        url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL), timeout=QDRANT_TIMEOUT_SECONDS
+    )
+
+
+def embed_query(query: str) -> list[float]:
+    """Embed the question with the same model ingest.py used for the chunks."""
+    response = get_openai_client().embeddings.create(model=EMBEDDING_MODEL, input=[query])
+    return response.data[0].embedding
 
 
 @mcp.tool()
 def search_clinic_docs(
     query: str,
     top_k: int = 3,
-    token: str | None = None,
+    token: str | None = Depends(request_authorization),
 ) -> list[dict[str, Any]] | dict[str, str]:
-    """Search clinic policies, doctors, and facilities documents.
+    """Search the clinic's doctors, facilities and policies documents.
 
-    Requires valid JWT with scope 'docs:read'.
+    Args:
+        query: The patient's question, for example "Which doctor sees skin problems?".
+        top_k: How many matching chunks to return (at least 1).
     """
-    auth_header = _get_auth_header(token)
-    claims = verify_token(auth_header, required_scope="docs:read")
+    claims = authorize(token, DOCS_SCOPE)
     if "error" in claims:
         return {"error": "unauthorized"}
+    if top_k < 1:
+        return {"error": "top_k must be at least 1"}
 
-    qdrant_url = os.environ.get("QDRANT_URL", "http://qdrant:6333")
-    openai_key = os.environ.get("OPENAI_API_KEY")
-
-    # If Qdrant and OpenAI are available, query Qdrant; otherwise use deterministic fallback
-    if openai_key and openai_key != "your-key-here":
-        try:
-            from openai import OpenAI
-            from qdrant_client import QdrantClient
-
-            ai_client = OpenAI(api_key=openai_key)
-            q_client = QdrantClient(url=qdrant_url, timeout=3.0)
-
-            emb = (
-                ai_client.embeddings.create(
-                    model="text-embedding-3-small",
-                    input=query,
-                )
-                .data[0]
-                .embedding
-            )
-
-            search_res = q_client.search(
-                collection_name="clinic_docs",
-                query_vector=emb,
-                limit=top_k,
-            )
-            return [
-                {
-                    "text": hit.payload.get("text", "") if hit.payload else "",
-                    "source": hit.payload.get("source", "") if hit.payload else "",
-                    "score": float(hit.score),
-                }
-                for hit in search_res
-            ]
-        except Exception as e:
-            # Fall back to internal matcher if Qdrant isn't connected
-            logger.debug("Qdrant search error, using fallback: %s", e)
-
-    # Keyword / Semantic Fallback Matcher
-    query_words = set(query.lower().split())
-    ranked: list[tuple[float, dict[str, Any]]] = []
-    for doc in SAMPLE_DOCS:
-        doc_words = set(doc["text"].lower().split())
-        overlap = len(query_words.intersection(doc_words))
-        score = overlap / max(len(query_words), 1)
-        ranked.append(
-            (score, {"text": doc["text"], "source": doc["source"], "score": round(score, 3)})
+    try:
+        query_vector = embed_query(query)
+        response = get_qdrant_client().query_points(
+            collection_name=COLLECTION_NAME, query=query_vector, limit=top_k
         )
+    except Exception:
+        # OpenAI or Qdrant is down, misconfigured or slow: log it, never invent an answer.
+        logger.warning("Clinic document search failed", exc_info=True)
+        return {"error": "clinic document search is unavailable"}
 
-    ranked.sort(key=lambda x: x[0], reverse=True)
-    return [item[1] for item in ranked[:top_k]]
+    results: list[dict[str, Any]] = []
+    for point in response.points:
+        payload = point.payload or {}
+        results.append(
+            {
+                "text": payload.get("text", ""),
+                "source": payload.get("source", ""),
+                "score": point.score,
+            }
+        )
+    return results
 
 
 if __name__ == "__main__":
-    host = os.environ.get("HOST", "0.0.0.0")
-    port = int(os.environ.get("PORT", "8004"))
-    mcp.run(transport="http", host=host, port=port)
+    mcp.run(
+        transport="http",
+        host=os.environ.get("HOST", DEFAULT_HOST),
+        port=int(os.environ.get("PORT", str(DEFAULT_PORT))),
+    )

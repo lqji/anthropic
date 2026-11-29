@@ -73,18 +73,26 @@ curl http://localhost:8000/health
 
 ## 4. Ingest Clinic Documentation into Qdrant
 
-Run the idempotent PDF ingestion workflow:
+The three synthetic clinic PDFs (doctors, facilities, policies) are committed in `ingestion/pdfs/`. `ingestion/ingest.py` reads each PDF, cuts the text into 500-character chunks (100 characters overlap), embeds all chunks of a file in one call with `text-embedding-3-small`, and upserts them into the Qdrant collection `clinic_docs` with payload `{"source": "<file>.pdf", "text": "..."}`. Point IDs come from the file name and chunk number, and a file's old points are replaced, so running it again keeps the same number of points.
+
+Start Qdrant, then run the script on the host from `clinic_assistant_v2/` (it needs a real OpenAI key and stops with a clear message if `OPENAI_API_KEY` is not set):
 
 ```bash
+docker compose up -d qdrant
+export OPENAI_API_KEY=<your OpenAI key>
 uv run python ingestion/ingest.py
 ```
 
 Output:
 ```text
-doctors.pdf: 3 chunks stored
-facilities.pdf: 3 chunks stored
-policies.pdf: 3 chunks stored
+doctors.pdf: 4 chunks stored
+facilities.pdf: 4 chunks stored
+policies.pdf: 4 chunks stored
 ```
+
+On the host the script uses `QDRANT_URL=http://localhost:6333` by default; inside Docker the knowledge server uses `http://qdrant:6333`. Do not export the `.env` value of `QDRANT_URL` for this host-side run.
+
+To change the PDF text, edit `ingestion/create_sample_pdfs.py`, run `uv run ingestion/create_sample_pdfs.py` (uv installs fpdf2 for that script only), then run the ingestion again.
 
 ---
 
